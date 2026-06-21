@@ -12,23 +12,49 @@
 }
 
 :root {
-    --color-bg: #050508;
-    --color-surface: rgba(255, 255, 255, 0.04);
-    --color-surface-hover: rgba(255, 255, 255, 0.08);
-    --color-text: #e0e0e8;
-    --color-text-dim: rgba(255, 255, 255, 0.4);
-    --color-red: #ff3355;
-    --color-green: #33ff88;
-    --color-blue: #3388ff;
-    --color-red-dim: rgba(255, 51, 85, 0.3);
-    --color-green-dim: rgba(51, 255, 136, 0.3);
-    --color-blue-dim: rgba(51, 136, 255, 0.3);
-    --font-main: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    /* Typography — see DESIGN.md.
+       Plus Jakarta Sans: body + UI. Calm, readable, humanist sans.
+       Space Grotesk: display / titles. Distinct character at large sizes.
+       Newsreader (italic only): reserved for reflective/quote moments. */
+    --font-body:    'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: 'Space Grotesk', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-italic:  'Newsreader', Georgia, serif;
+    /* Legacy alias — kept so existing references keep working until migrated. */
+    --font-main:    var(--font-body);
+
+    /* OKLCH palette (see DESIGN.md). Perceptually uniform; tweak L without
+       changing perceived hue. Falls back to nothing on browsers < 2022, which
+       we don't need to support for this MVP. */
+    --c-bg:        oklch(9% 0.020 45);         /* deep warm brown — matches canvas trail */
+    --c-surface:   oklch(100% 0 0 / 0.04);     /* faint glass */
+    --c-surface-h: oklch(100% 0 0 / 0.08);     /* hover */
+    --c-text:      oklch(96% 0.01 60);         /* warm off-white */
+    --c-text-dim:  oklch(82% 0.012 60);        /* subdued caption — solid alpha so it stays legible over photo backgrounds */
+    --c-text-soft: oklch(70% 0.012 60 / 0.85); /* very quiet hint text (e.g. .hint under buttons) */
+    --c-border:    oklch(100% 0 0 / 0.08);
+    --c-red:       oklch(65% 0.22 25);
+    --c-green:     oklch(85% 0.20 155);
+    --c-blue:      oklch(65% 0.18 250);
+
+    /* Legacy aliases — older rules keep referring to these; new rules should
+       prefer the OKLCH `--c-*` tokens above. */
+    --color-bg: var(--c-bg);
+    --color-surface: var(--c-surface);
+    --color-surface-hover: var(--c-surface-h);
+    --color-text: var(--c-text);
+    --color-text-dim: var(--c-text-dim);
+    --color-red: var(--c-red);
+    --color-green: var(--c-green);
+    --color-blue: var(--c-blue);
+    --color-red-dim: oklch(65% 0.22 25 / 0.3);
+    --color-green-dim: oklch(85% 0.20 155 / 0.3);
+    --color-blue-dim: oklch(65% 0.18 250 / 0.3);
+
     --radius: 14px;
     --radius-sm: 8px;
     --radius-lg: 20px;
-    --glass-bg: rgba(10, 10, 18, 0.7);
-    --glass-border: rgba(255, 255, 255, 0.06);
+    --glass-bg: oklch(8% 0.005 60 / 0.7);
+    --glass-border: oklch(100% 0 0 / 0.06);
     --glass-blur: blur(20px);
 }
 
@@ -37,20 +63,362 @@ body {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: var(--color-bg);
     font-family: var(--font-main);
     color: var(--color-text);
     -webkit-font-smoothing: antialiased;
 }
 
-/* ---- Canvas ---- */
+/* ---- Stacking-context discipline (refinement pass v5) ----
+   The previous setup used z-index: -1 on #ambientBackground with the
+   fallback colour on <html>. z-index: -1 is the unreliable corner of
+   CSS — its behaviour vs. parent backgrounds depends on whether the
+   parent has a stacking context, and browsers handle the edge cases
+   inconsistently (Chrome with hardware-acceleration in particular).
+
+   The fix: switch to a POSITIVE stacking order inside an explicit
+   body stacking context.
+     - isolation: isolate on <body> creates a new stacking context.
+       All child z-indexes are now scoped to body — nothing inside
+       can ever escape upward, nothing outside can sink in.
+     - The fallback colour moves to <body> itself (deep warm brown
+       — #120907). This is the deepest visible layer before any
+       child paints. No more invisible-ambient-behind-html-background.
+     - Children stack with positive z-index in clear ascending order:
+         0 → #ambientBackground (warm drift, behind everything else)
+         1 → #playgroundFloor   (top-view photo)
+         2 → #rippleCanvas      (sound visualisation, the foreground)
+       100 → .screen menus
+      1000 → HUD overlays
+   No z-index is negative anywhere now; the layer order is deterministic. */
+html {
+    background: #120907;   /* deepest fallback — never pure black */
+}
+body {
+    position: relative;
+    isolation: isolate;
+    background: #120907;   /* deep warm brown — visible before ambient paints */
+}
+
+/* ---- Canvas ----
+   Background is TRANSPARENT so the top-view Dead Room photo
+   (#playgroundFloor) shows through. Canvas particles + ripples paint on
+   top of that photo via destination-out trail-fade compositing — see
+   render() in app.js for the technique.
+   z-index: 2 sits above #playgroundFloor (z=1) and #ambientBackground
+   (z=0). Menus (z=100) and HUD (z=1000) stay above the canvas. */
 #rippleCanvas {
     position: fixed;
     inset: 0;
     width: 100%;
     height: 100%;
     display: block;
-    background: var(--color-bg);
+    background: transparent;
+    z-index: 2;
+}
+
+/* ---- Tunable knobs for the playground refinement pass ----
+   Centralised so a non-coder can tune feel without hunting through rules.
+     • --playground-opacity: how strongly the top-view photo reads. Lower
+       values keep the sound visualisation as the primary focus. The
+       refinement-pass brief asked for 0.45-0.70; 0.55 is a deliberate
+       middle ground.
+     • --playground-fade-in: how long the photo takes to appear after
+       entering the Dead Room. Keep short (0.5-1.0s) so it feels
+       intentional, not delayed.
+     • --playground-mask-soft: the inner radius of the edge mask. Higher
+       = harder edges, lower = softer fade-out. 0.72 keeps the centre
+       fully visible while the corners taper to nothing.
+     • --playground-halo-rgba: colour + alpha of the warm halo around
+       the photo. The frame the brief asked us to preserve. */
+:root {
+    --playground-opacity: 0.62;
+    --playground-fade-in: 0.9s;
+    --playground-mask-soft: 0.66;        /* softer corner fade than before */
+    --playground-halo-rgba: 95, 70, 42;   /* warm brown, alpha set per-shadow */
+
+    /* Photo darkening / tinting — refinement pass.
+       The brief asked us NOT to fix the "too dominant" problem with
+       opacity alone. These three filter values do the real work:
+       brightness pulls the photo's mid-tones into the surrounding dark,
+       contrast softens the bright wedge highlights so they don't punch
+       through the sound layer, saturate desaturates slightly so the
+       photo doesn't fight the R/G/B sound dots for colour attention. */
+    --playground-photo-brightness: 0.55;
+    --playground-photo-contrast:   0.85;
+    --playground-photo-saturate:   0.82;
+
+    /* Warm tint overlay (multiplied onto the filtered photo).
+       Keeps the photo feeling like a Dead Room, not a black hole. */
+    --playground-tint-rgba: 28, 14, 8;
+    --playground-tint-alpha: 0.32;
+    /* Inset vignette — edge darkening that makes the photo "sink into"
+       the surrounding atmosphere instead of cutting off as a hard box. */
+    --playground-edge-vignette: 0.55;     /* alpha at the corners */
+}
+
+/* ---- Ambient deep-brown background ----
+   Replaces the flat var(--color-bg) feel during gameplay (and elsewhere)
+   with a faint, slow-drifting warm atmosphere. Two large radial
+   gradients at low alpha; the keyframe animation moves their positions
+   over ~28s and ~38s with no linear motion (sine-like easing via
+   alternate direction). The animation is continuous but the radii are
+   huge relative to the viewport, so what visitors see is a quiet
+   ambient shift — never a discrete moving graphic.
+
+   Performance: this is a single layer composited by the GPU. Zero JS
+   cost, zero per-frame canvas overhead. Safe to run all the time. */
+#ambientBackground {
+    position: fixed;
+    inset: 0;
+    z-index: 0;             /* was -1 — now a positive index inside body's
+                                stacking context, so it can't be hidden by
+                                html/body backgrounds */
+    pointer-events: none;
+    overflow: hidden;       /* clip oversized pseudo-elements cleanly */
+    /* Refinement pass v7: parent carries only a dark base + soft
+       central vignette. Atmosphere comes from the pseudo-elements
+       below — ::before is a DIAGONAL linear-gradient ribbon that
+       drifts across, ::after is two soft warm-cream haze blobs.
+       Together they produce the "diagonal soft gradient bands moving
+       across a dark room" feel of the reference. */
+    background:
+        radial-gradient(ellipse at center,
+            rgba(32, 13, 8, 0.95) 0%,
+            rgba(13,  5, 4, 1.00) 72%),
+        #100604;
+}
+
+/* ---- Refinement pass v4: blurred floating blobs ----
+   Two pseudo-elements on #ambientBackground — each is a huge,
+   heavily-blurred warm-brown blob that drifts + scales + rotates
+   very slowly. The base gradients (the radial-gradient layers on
+   the parent #ambientBackground above) provide the warm-brown
+   colour field; these blobs add the "milky / hazy / wave-like
+   slow drift" feel the brief asked for.
+
+   Pseudo-elements inherit the parent's stacking context (z-index:
+   -1), so they CANNOT come above the sound visualisation — they
+   are physically incapable of breaking the layer-order contract.
+
+   Implementation choices:
+     - filter: blur(80-100px) — turns the radial-gradient's soft
+       edge into vapour. The browser caches the blurred raster
+       once, then animates the cheap transform — GPU-friendly.
+     - Inset -30% — blobs extend 30% beyond the viewport on all
+       sides so the transform translation never reveals an edge.
+     - Different animation periods (52s + 67s) — gcd is small, so
+       the combined visual cycle is ~58 minutes long. Visitor will
+       never see it loop.
+     - Two blobs of different colour (warm brown vs lighter muted)
+       at different scales/phases — when they cross paths, low-alpha
+       additive overlap creates a brief subtle warm glow then fades.
+     - opacity keyframes within each animation — the blobs breathe
+       independently of their transform drift, doubling the
+       perceived organic motion at zero extra cost.
+     - pointer-events: none (inherited) — never intercepts input. */
+
+/* ---- Refinement pass v6: luminous haze layers ----
+   Two pseudo-elements as huge blurred warm-cream haze layers using
+   mix-blend-mode: screen — they LIFT the dark base toward warm
+   light, never darken anything. That lift is what reads as soft
+   milky atmospheric drift.
+
+   Safety (read this before changing): mix-blend-mode only blends an
+   element with what's BEHIND it in the SAME stacking context. With
+   isolation: isolate on body, these blobs blend only with
+   #ambientBackground's own dark base. #playgroundFloor (z=1) and
+   #rippleCanvas (z=2) stack above this group — sound visuals are
+   physically untouched by the blend.
+
+   Sizes use vmax (the larger of vw/vh) so the haze covers wide
+   monitors and tall mobiles alike. Translation uses vw/vh so blobs
+   sweep across viewport-scale distances, sweeping through the
+   empty left/right areas around the central playground. */
+/* Pseudo-elements share the common positioning + blend + GPU hints.
+   mix-blend-mode: screen LIFTS the dark base toward warm cream —
+   safety: blend modes only blend with what's BEHIND in the same
+   stacking context. With isolation: isolate on body, these blobs
+   blend only with #ambientBackground's own dark base. Playground
+   (z=1) and canvas (z=2) stack ABOVE — sound visuals untouched. */
+#ambientBackground::before,
+#ambientBackground::after {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    will-change: transform;
+    mix-blend-mode: screen;
+}
+
+/* ::before — DIAGONAL warm ribbon bands (v8 tuning).
+   The 118deg linear-gradient with non-uniform soft stops creates
+   long diagonal warm bands. Tuned for "readable but subtle":
+     - blur 22px (was 34) — preserves enough edge contrast that
+       the alternating stops form perceptible bands instead of
+       dissolving into uniform tint.
+     - opacity 0.95 (was 0.85) — bands are visible, not hinted.
+     - stop alphas bumped ~25% — warm cream stops 0.07 / 0.055
+       instead of 0.055 / 0.040.
+     - rotate(-6deg) tilts the element off the gradient angle for
+       organic skew. */
+#ambientBackground::before {
+    inset: -35%;
+    background:
+        linear-gradient(118deg,
+            transparent 0%,
+            transparent 24%,
+            rgba(220, 185, 155, 0.07) 31%,
+            rgba(150,  95,  70, 0.045) 37%,
+            transparent 46%,
+            transparent 54%,
+            rgba(205, 160, 135, 0.055) 61%,
+            rgba(105,  55,  38, 0.030) 68%,
+            transparent 78%,
+            transparent 100%);
+    filter: blur(22px);
+    opacity: 0.95;
+    transform: rotate(-6deg) scale(1.18);
+    animation: ambientRibbons 36s ease-in-out infinite alternate;
+}
+
+/* ::after — very soft warm haze blobs underneath the ribbons.
+   Slightly toned down (opacity 0.65 → 0.55) so it supports the
+   ribbons rather than competing with them. Faster period (70s →
+   52s) so the two rhythms decouple without aligning. */
+#ambientBackground::after {
+    inset: -25%;
+    background:
+        radial-gradient(ellipse 70% 55% at 25% 40%,
+            rgba(160, 105, 85, 0.070) 0%,
+            rgba( 90,  42, 28, 0.030) 45%,
+            transparent 75%),
+        radial-gradient(ellipse 65% 50% at 80% 65%,
+            rgba(190, 145, 120, 0.050) 0%,
+            rgba( 95,  48,  34, 0.025) 48%,
+            transparent 78%);
+    filter: blur(80px);
+    opacity: 0.55;
+    animation: ambientMistSlow 52s ease-in-out infinite alternate;
+}
+
+/* Ribbon drift — faster period (36s) and tightened translation
+   range (-10vw → 18vw) means bands cross ~0.9 vw/sec, just above
+   the perceptual threshold for motion-reading. Rotation -7 → -2
+   keeps the band trajectory diagonal-flowing, not rocking. */
+@keyframes ambientRibbons {
+    0%   { transform: translate3d(-10vw, -3vh, 0) rotate(-7deg) scale(1.16); }
+    50%  { transform: translate3d(  8vw,  2vh, 0) rotate(-4deg) scale(1.22); }
+    100% { transform: translate3d( 18vw,  5vh, 0) rotate(-2deg) scale(1.20); }
+}
+
+/* Slow background mist — smaller translations + opacity breathing
+   to add another rhythm so the cycle never visibly repeats. */
+@keyframes ambientMistSlow {
+    0%   { transform: translate3d( 4vw,  2vh, 0) scale(1.05); opacity: 0.48; }
+    50%  { transform: translate3d(-5vw, -3vh, 0) scale(1.13); opacity: 0.62; }
+    100% { transform: translate3d( 8vw,  4vh, 0) scale(1.08); opacity: 0.54; }
+}
+
+
+/* ---- Playground floor (top-view Dead Room photo) ----
+   The actual playable area. Sized to MATCH getMapBounds() in app.js so
+   the photo's wooden-wedge frame aligns with the canvas's clip
+   rectangle. If you change ROOM_ASPECT in app.js, change the multiplier
+   here (the 1.0784 below) to match.
+
+   Visibility is gated by body.in-playground (set in app.js when stage =
+   dead-room AND phase = playing). Default opacity 0 prevents the photo
+   from flashing during landing → lobby → playing transitions.
+
+   Edge mask: a soft radial mask fades the photo to transparent at the
+   corners so the rectangular outline doesn't feel pasted on. Combined
+   with the warm halo (box-shadow) this gives the photo a "breathing
+   through the brown atmosphere" feel instead of a hard sticker edge.
+
+   The image filename below has SPACES — the quotes around the url() are
+   required. Keep them. */
+/* Three-layer construct:
+     • #playgroundFloor (container) — holds geometry, mask, halo, and
+       the opacity fade-in gate. NO background image here.
+     • ::before — the photo with brightness/contrast/saturate filter
+       so it darkens and integrates without losing texture.
+     • ::after — warm-brown tint + inset radial vignette so the
+       rectangle dissolves into the surrounding atmosphere instead of
+       cutting off as a hard photo edge.
+   This separation is what lets each layer be tuned independently. */
+#playgroundFloor {
+    position: fixed;
+    /* Y-offset of 30px MUST stay in sync with ROOM_Y_OFFSET_PX in app.js
+       (getMapBounds + computeMixCenter). The CSS-positioned photo and
+       the canvas-painted room must overlay exactly — drift causes the
+       photo's wedge edges to misalign with the canvas clip rectangle. */
+    top: calc(50% + 30px);
+    left: 50%;
+    width: calc(min(78vw, 78vh) * 1.0784);
+    height: min(78vw, 78vh);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    z-index: 1;             /* sits above #ambientBackground (z=0),
+                                below #rippleCanvas (z=2) */
+
+    /* Default hidden — fades in only via body.in-playground below. */
+    opacity: 0;
+    transition: opacity var(--playground-fade-in) ease-out;
+
+    /* Soft radial mask — full opacity in the centre, tapering to zero at
+       the corners. Applied to the container so it masks both ::before
+       and ::after as one unit. Same mask on both standard and webkit
+       prefixes for Safari/older Chromium. */
+    -webkit-mask-image: radial-gradient(ellipse 88% 88% at center,
+        rgba(0, 0, 0, 1) calc(var(--playground-mask-soft) * 100%),
+        rgba(0, 0, 0, 0) 100%);
+            mask-image: radial-gradient(ellipse 88% 88% at center,
+        rgba(0, 0, 0, 1) calc(var(--playground-mask-soft) * 100%),
+        rgba(0, 0, 0, 0) 100%);
+
+    /* Warm brown halo — kept (NOT removed when the painted boundary
+       comes back). The halo is a soft ambient glow; the painted
+       boundary is a thin breathing stroke. They live at different
+       visual frequencies and complement each other. */
+    box-shadow:
+        0 0 30px  6px rgba(var(--playground-halo-rgba), 0.18),
+        0 0 100px 12px rgba(var(--playground-halo-rgba), 0.10);
+}
+
+/* ::before — the filtered photo. The filter values are tuned via
+   :root custom properties so a non-coder can sweep through them.
+   The filter only applies to this pseudo-element, leaving the halo,
+   mask, and tint overlay alone. */
+#playgroundFloor::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: url('assets/Top view of the deadroom.png') center/contain no-repeat;
+    filter:
+        brightness(var(--playground-photo-brightness))
+        contrast(var(--playground-photo-contrast))
+        saturate(var(--playground-photo-saturate));
+}
+
+/* ::after — warm-brown tint (multiplied feel without using mix-blend-mode
+   so we don't fight the canvas above) + inset radial vignette so the
+   edges fade into the surrounding atmosphere instead of stopping
+   abruptly. The vignette's transparent centre means the photo reads
+   cleanly in the middle and dissolves at the corners. */
+#playgroundFloor::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background:
+        /* Inset vignette — transparent core → warm dark at corners. */
+        radial-gradient(ellipse 100% 100% at center,
+            transparent 50%,
+            rgba(15, 10, 7, var(--playground-edge-vignette)) 100%),
+        /* Flat warm tint on top of the filtered photo. */
+        rgba(var(--playground-tint-rgba), var(--playground-tint-alpha));
+}
+
+body.in-playground #playgroundFloor {
+    opacity: var(--playground-opacity);
 }
 
 /* ---- Screen System ---- */
@@ -83,35 +451,79 @@ body {
     padding: 20px;
 }
 
-/* ---- Title ---- */
+/* ---- Title ----
+   Museum-poster typography with theatrical "looming" lighting:
+     • Vertical gradient — cool near-white at the top → warm cream at the bottom,
+       mimicking a spotlight hitting the letters from overhead.
+     • Two layered drop-shadow halos (tight 24px + wide 60px) so the title looks
+       like it's *emerging* from the dark photo behind it.
+     • One narrow black drop-shadow underneath for depth — grounds the title so
+       it doesn't feel like it's floating.
+   `filter: drop-shadow()` is used (not `text-shadow`) because the letterforms
+   are filled with a background-clipped gradient, and text-shadow does not
+   draw under transparent-fill text. */
 .title {
-    font-size: clamp(2.2rem, 6vw, 4.2rem);
+    font-family: var(--font-display);
+    font-size: clamp(2.4rem, 7vw, 5rem);
     font-weight: 300;
-    letter-spacing: 0.15em;
+    letter-spacing: 0.2em;
     text-transform: uppercase;
-    background: linear-gradient(135deg, var(--color-red), var(--color-blue), var(--color-green));
-    background-size: 200% 200%;
+    margin-bottom: 0.5em;
+    background: linear-gradient(180deg,
+        oklch(99% 0.012 240) 0%,    /* cool near-white top */
+        oklch(95% 0.008 100) 45%,   /* neutral middle */
+        oklch(82% 0.018 60) 100%);  /* warm cream bottom */
     -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
     background-clip: text;
-    animation: gradientShift 4s ease infinite;
-    margin-bottom: 0.4em;
+    -webkit-text-fill-color: transparent;
+    color: transparent;
+    filter:
+        drop-shadow(0 0 30px oklch(96% 0.01 60 / 0.42))
+        drop-shadow(0 0 90px oklch(96% 0.01 60 / 0.26))
+        drop-shadow(0 0 180px oklch(96% 0.01 60 / 0.12))
+        drop-shadow(0 8px 26px oklch(0% 0 0 / 0.65));
+    animation: titleBreathe 7s ease-in-out infinite;
+}
+
+/* Slow glow breathing — three-stop halo so the swell feels alive without
+   being a distracting motion. ~7-second cycle. */
+@keyframes titleBreathe {
+    0%, 100% {
+        filter:
+            drop-shadow(0 0 30px oklch(96% 0.01 60 / 0.42))
+            drop-shadow(0 0 90px oklch(96% 0.01 60 / 0.26))
+            drop-shadow(0 0 180px oklch(96% 0.01 60 / 0.12))
+            drop-shadow(0 8px 26px oklch(0% 0 0 / 0.65));
+    }
+    50% {
+        filter:
+            drop-shadow(0 0 40px oklch(96% 0.01 60 / 0.55))
+            drop-shadow(0 0 120px oklch(96% 0.01 60 / 0.36))
+            drop-shadow(0 0 230px oklch(96% 0.01 60 / 0.18))
+            drop-shadow(0 8px 26px oklch(0% 0 0 / 0.65));
+    }
 }
 
 .subtitle {
+    font-family: var(--font-body);
     font-size: 1.05rem;
     font-weight: 300;
-    color: var(--color-text-dim);
-    letter-spacing: 0.06em;
-    margin-bottom: 2.5em;
+    color: var(--c-text-dim);
+    letter-spacing: 0.04em;
+    margin-bottom: 2.8em;
+    max-width: 32ch;
+    margin-left: auto;
+    margin-right: auto;
+    line-height: 1.5;
 }
 
 .screen-title {
-    font-size: clamp(1.5rem, 4vw, 2.4rem);
+    font-family: var(--font-display);
+    font-size: clamp(1.6rem, 4.5vw, 2.6rem);
     font-weight: 300;
     letter-spacing: 0.08em;
-    margin-bottom: 0.3em;
-    color: var(--color-text);
+    margin-bottom: 0.35em;
+    color: var(--c-text);
 }
 
 .screen-subtitle {
@@ -215,9 +627,9 @@ body {
 
 .hint {
     margin-top: 1.5em;
-    font-size: 0.78rem;
-    color: rgba(255, 255, 255, 0.2);
-    letter-spacing: 0.04em;
+    font-size: 0.82rem;
+    color: var(--c-text-soft);
+    letter-spacing: 0.05em;
 }
 
 /* ---- Landing Buttons ---- */
@@ -391,11 +803,27 @@ body {
     font-style: italic;
 }
 
+/* ============================================================
+   TOP HUD LAYOUT — two-row safe-zone system
+   ------------------------------------------------------------
+   Row 1 (top: 14px):   mode-badge · exit · | round-instruction | · round-badge · conn-status
+   Row 2 (top: 62px):   back-to-lobby · clear-fill ·  ......  · stage-toolbar
+
+   Each top-anchored element gets its position re-declared in this
+   block so the only place to reason about HUD collisions is here.
+   Width assumptions (1366px laptop):
+     left lane row 1   : ~210px  (mode-badge + exit)
+     left lane row 2   : ~280px  (back-to-lobby + clear-fill, host only)
+     right lane row 1  : ~260px  (round-badge + conn-status)
+     right lane row 2  : ~430px  (stage-toolbar, host only)
+     centre instruction: max-width clamped via calc(100vw - 600px)
+   ============================================================ */
+
 /* ---- Mode Badge (in-game) ---- */
 .mode-badge {
     position: fixed;
-    top: 24px;
-    left: 24px;
+    top: 14px;
+    left: 14px;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -412,6 +840,215 @@ body {
 }
 
 /* ---- Lobby ---- */
+/* Multi-device testing block — shown to the host in the lobby. */
+.lobby-network-info {
+    margin: 0 auto 1.6em;
+    max-width: 560px;
+    text-align: left;
+    color: var(--c-text-dim);
+}
+
+/* Recommended URL hero — the single URL phones should use. */
+.lobby-recommended {
+    background: linear-gradient(
+        135deg,
+        oklch(48% 0.10 240 / 0.20),
+        oklch(48% 0.10 240 / 0.08));
+    border: 1px solid oklch(70% 0.14 240 / 0.40);
+    border-radius: var(--radius);
+    padding: 14px 18px;
+    margin: 0 0 1em;
+    text-align: center;
+}
+.lobby-recommended-label {
+    font-family: var(--font-body);
+    font-size: 0.72rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: oklch(80% 0.04 240);
+    margin: 0 0 0.5em;
+}
+.lobby-recommended-url {
+    display: block;
+    font-family: ui-monospace, 'SF Mono', 'Menlo', 'Consolas', monospace;
+    font-size: 1.05rem;
+    color: oklch(96% 0.02 240);
+    background: transparent;
+    padding: 0;
+    word-break: break-all;
+}
+.lobby-recommended-url--missing {
+    font-size: 0.82rem;
+    font-family: var(--font-body);
+    color: oklch(75% 0.14 60);    /* warm amber for the "no LAN" case */
+}
+
+.lobby-steps {
+    margin: 0 0 1em;
+    padding: 0 0 0 1.4em;
+    font-family: var(--font-body);
+    font-size: 0.86rem;
+    line-height: 1.55;
+    color: var(--c-text);
+}
+.lobby-steps li { margin-bottom: 0.3em; }
+.lobby-steps em {
+    font-style: normal;
+    font-weight: 500;
+    color: var(--c-text);
+}
+
+.lobby-warn {
+    font-family: var(--font-body);
+    font-size: 0.78rem;
+    color: oklch(85% 0.14 60);
+    background: oklch(50% 0.14 60 / 0.10);
+    border: 1px solid oklch(60% 0.14 60 / 0.30);
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin: 0 0 1.2em;
+}
+.lobby-warn code {
+    font-family: ui-monospace, 'SF Mono', 'Menlo', 'Consolas', monospace;
+    font-size: 0.78rem;
+    color: var(--c-text);
+    background: oklch(100% 0 0 / 0.06);
+    padding: 1px 5px;
+    border-radius: 4px;
+}
+
+.lobby-other-ips, .lobby-troubleshoot {
+    margin: 0 0 0.6em;
+    font-family: var(--font-body);
+    font-size: 0.82rem;
+    color: var(--c-text-dim);
+}
+.lobby-other-ips summary,
+.lobby-troubleshoot summary {
+    cursor: pointer;
+    padding: 8px 12px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    border-radius: 8px;
+    color: var(--c-text);
+    list-style: none;
+    user-select: none;
+}
+.lobby-other-ips summary::after,
+.lobby-troubleshoot summary::after {
+    content: ' ▾';
+    color: var(--c-text-dim);
+    font-size: 0.7em;
+}
+.lobby-other-ips[open] summary::after,
+.lobby-troubleshoot[open] summary::after {
+    content: ' ▴';
+}
+.lobby-other-ips > ul,
+.lobby-troubleshoot > ul {
+    margin: 0.6em 0 0;
+    padding: 0 0 0 1.4em;
+    color: var(--c-text-dim);
+}
+.lobby-troubleshoot p,
+.lobby-troubleshoot pre {
+    margin: 0.6em 0;
+    color: var(--c-text-dim);
+}
+.lobby-troubleshoot pre {
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    overflow-x: auto;
+    font-family: ui-monospace, 'SF Mono', 'Menlo', 'Consolas', monospace;
+    font-size: 0.78rem;
+    color: var(--c-text);
+}
+
+.lobby-network-tag {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 0.68rem;
+    letter-spacing: 0.06em;
+    margin-left: 8px;
+    font-family: var(--font-body);
+}
+.lobby-network-tag--virtual {
+    color: oklch(75% 0.14 60);
+    border: 1px solid oklch(60% 0.14 60 / 0.35);
+    background: oklch(50% 0.14 60 / 0.10);
+}
+.lobby-network-tag--secondary {
+    color: var(--c-text-dim);
+    border: 1px solid var(--glass-border);
+    background: oklch(100% 0 0 / 0.04);
+}
+
+.lobby-diag {
+    font-family: var(--font-body);
+    font-size: 0.78rem;
+    color: var(--c-text-dim);
+    margin: 1em 0 0;
+}
+.lobby-diag a {
+    color: oklch(78% 0.12 240);
+    text-decoration: none;
+    border-bottom: 1px dashed oklch(78% 0.12 240 / 0.4);
+}
+.lobby-network-title {
+    font-family: var(--font-body);
+    font-size: 0.78rem;
+    letter-spacing: 0.10em;
+    text-transform: uppercase;
+    color: var(--c-text-dim);
+    margin-bottom: 0.6em;
+}
+.lobby-network-list {
+    list-style: none;
+    padding: 0;
+    margin: 0 0 1em;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius);
+}
+.lobby-network-list li {
+    padding: 9px 14px;
+    font-family: ui-monospace, 'SF Mono', 'Menlo', 'Consolas', monospace;
+    font-size: 0.85rem;
+    color: var(--c-text);
+    border-bottom: 1px solid oklch(100% 0 0 / 0.04);
+}
+.lobby-network-list li:last-child { border-bottom: none; }
+.lobby-network-list code {
+    background: transparent;
+    color: var(--c-text);
+}
+.lobby-network-iface {
+    color: var(--c-text-dim);
+    font-size: 0.72rem;
+    margin-left: 8px;
+}
+.lobby-network-empty {
+    font-style: italic;
+    color: var(--c-text-dim);
+}
+.lobby-network-hint {
+    font-family: var(--font-body);
+    font-size: 0.78rem;
+    line-height: 1.55;
+    color: var(--c-text-dim);
+}
+.lobby-network-hint code {
+    font-family: ui-monospace, 'SF Mono', 'Menlo', 'Consolas', monospace;
+    font-size: 0.78rem;
+    color: var(--c-text);
+    background: oklch(100% 0 0 / 0.05);
+    padding: 1px 6px;
+    border-radius: 4px;
+}
+
 .lobby-url {
     background: var(--glass-bg);
     border: 1px solid var(--glass-border);
@@ -792,8 +1429,10 @@ body {
 /* Round badge */
 .round-badge {
     position: fixed;
-    top: 24px;
-    right: 24px;
+    top: 14px;
+    /* sits left of conn-status (conn-status is ~14px from right + ~145px wide
+       + 12px gap → start round-badge at right: 171px). */
+    right: 171px;
     background: var(--glass-bg);
     backdrop-filter: var(--glass-blur);
     border: 1px solid var(--glass-border);
@@ -997,4 +1636,1533 @@ body {
     .mode-btn {
         min-width: 220px;
     }
+
+    .stage-toolbar {
+        bottom: 10px;
+        top: auto;
+        right: 50%;
+        transform: translateX(50%);
+        padding: 6px 8px;
+    }
 }
+
+/* ============================================
+   Museum Walkthrough (Step 1 scaffolding)
+   ============================================ */
+
+/* Photo-backed entrance screens — Landing, Waiting Room, Threshold, Roles.
+   Each one uses a Dead Room photo + a strong elliptical vignette overlay.
+   The vignette is *tighter* and *steeper* than typical: ~50% opacity around
+   the title/text zone, ramping to ~100% opaque-black before reaching the
+   edges. That produces a clear theatrical-spotlight effect — the photo feels
+   illuminated in the middle, swallowed by darkness at the corners.
+   Stack order in `background`: overlay first (top), photo middle, fallback. */
+#screenLanding,
+#screenWaitingRoom,
+#screenThreshold,
+#screenRoles {
+    background-color: oklch(20% 0.025 60);
+}
+
+#screenLanding {
+    background:
+        radial-gradient(ellipse 80% 70% at center,
+            oklch(5% 0.005 60 / 0.55) 0%,
+            oklch(4% 0.005 60 / 0.88) 50%,
+            oklch(2% 0.003 60 / 1) 92%),
+        url('assets/DeadRoom-63.png') center/cover no-repeat,
+        oklch(20% 0.025 60);
+}
+
+#screenWaitingRoom {
+    background:
+        radial-gradient(ellipse 80% 70% at center,
+            oklch(6% 0.005 60 / 0.5) 0%,
+            oklch(5% 0.005 60 / 0.85) 50%,
+            oklch(2% 0.003 60 / 1) 92%),
+        url('assets/DeadRoom-63.png') center/cover no-repeat,
+        oklch(20% 0.025 60);
+}
+
+/* Threshold — the doorway-into-the-Dead-Room photo. Slightly narrower
+   ellipse so the door frame in the photo sits comfortably inside the
+   illuminated zone. */
+#screenThreshold {
+    background:
+        radial-gradient(ellipse 75% 68% at center,
+            oklch(6% 0.005 60 / 0.5) 0%,
+            oklch(4% 0.005 60 / 0.86) 50%,
+            oklch(2% 0.003 60 / 1) 92%),
+        url('assets/stage2.png') center/cover no-repeat,
+        oklch(20% 0.025 60);
+}
+
+/* Roles (Choose Your Colour) — the group-in-the-chamber photo. The player
+   identity decision belongs to the visitor; the photo shows what they're
+   about to step into. */
+#screenRoles {
+    background:
+        radial-gradient(ellipse 82% 72% at center,
+            oklch(6% 0.005 60 / 0.55) 0%,
+            oklch(4% 0.005 60 / 0.88) 50%,
+            oklch(2% 0.003 60 / 1) 92%),
+        url('assets/player.png') center/cover no-repeat,
+        oklch(20% 0.025 60);
+}
+
+/* Body copy and subtitles sit over a photo — add a subtle dark text-shadow so
+   each glyph carries its own local "halo" of darker pixels under it. This is
+   the trick that keeps text readable across the random light/dark splotches
+   produced by the acoustic-foam wedges. Only affects the photo-backed screens
+   to avoid muddying text elsewhere. */
+#screenLanding .subtitle,
+#screenLanding .hint,
+#screenWaitingRoom .subtitle,
+#screenWaitingRoom .hint,
+#screenWaitingRoom .walkthrough-body,
+#screenWaitingRoom .walkthrough-body p,
+#screenWaitingRoom .walkthrough-body em,
+#screenWaitingRoom .walkthrough-body strong,
+#screenWaitingRoom .stage-tag,
+#screenThreshold .subtitle,
+#screenThreshold .hint,
+#screenThreshold .walkthrough-body,
+#screenThreshold .walkthrough-body p,
+#screenThreshold .stage-tag,
+#screenRoles .subtitle,
+#screenRoles .screen-subtitle,
+#screenRoles .role-name,
+#screenRoles .role-status {
+    text-shadow: 0 1px 2px oklch(0% 0 0 / 0.75),
+                 0 0 12px oklch(0% 0 0 / 0.5);
+}
+
+/* ---- Subordinate stage titles (Threshold, Roles) ----
+   The Landing title is the *poster* of the whole experience — Space Grotesk
+   uppercase with the big breathing glow. The Threshold and Roles screens are
+   inner *chapters* — a quieter, editorial voice fits them better. Newsreader
+   italic gives a serif, narrative character that's clearly different from
+   the Landing title without competing with it. Slightly smaller scale, no
+   uppercase, single-halo glow (no breathing).
+   This selector also applies to #screenLanding's own `.screen-title` should
+   we ever add one there — but it doesn't currently. */
+#screenThreshold .screen-title,
+#screenRoles .screen-title {
+    font-family: var(--font-italic);
+    font-style: italic;
+    font-weight: 400;
+    text-transform: none;
+    letter-spacing: 0.01em;
+    font-size: clamp(1.9rem, 5vw, 3.2rem);
+    color: var(--c-text);
+    /* Override the parent background-clip from .title (we don't inherit it,
+       but make sure nothing else strips the colour). */
+    background: none;
+    -webkit-text-fill-color: var(--c-text);
+    filter:
+        drop-shadow(0 0 22px oklch(96% 0.01 60 / 0.3))
+        drop-shadow(0 0 56px oklch(96% 0.01 60 / 0.15))
+        drop-shadow(0 5px 18px oklch(0% 0 0 / 0.6));
+}
+
+/* ---- In-HUD controls and hints (Dead Room) ---- */
+/* The "← Exit to start" button on the game HUD reuses .screen-back for
+   placement; nothing extra needed beyond making it sit slightly inside the
+   HUD's safe zone and stay legible over the dark canvas. */
+#btnHudExit.screen-back {
+    top: 14px;
+    left: 14px;
+    background: var(--glass-bg);
+    border-color: var(--glass-border);
+    backdrop-filter: var(--glass-blur);
+    color: var(--c-text-dim);
+}
+#btnHudExit.screen-back:hover {
+    color: var(--c-text);
+    border-color: oklch(100% 0 0 / 0.18);
+}
+
+/* Empty-room hint shown to the host when a round is "playing" but no phones
+   have joined as Red / Green / Blue. Sits roughly mid-screen so it doesn't
+   collide with the instruction strip, mode badge, round badge, or player
+   bars. Centred horizontally and quietly framed. */
+.hud-empty-hint {
+    position: absolute;
+    top: 38%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    max-width: min(520px, 86vw);
+    padding: 22px 28px;
+    border-radius: var(--radius);
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: var(--glass-blur);
+    text-align: center;
+    z-index: 3;
+    pointer-events: none;  /* doesn't block clicks on what's behind */
+}
+.hud-empty-title {
+    font-family: var(--font-display);
+    font-size: 1.05rem;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--c-text);
+    margin-bottom: 0.5em;
+}
+.hud-empty-text {
+    font-family: var(--font-body);
+    font-size: 0.92rem;
+    font-weight: 300;
+    line-height: 1.55;
+    color: var(--c-text-dim);
+}
+.hud-empty-text b {
+    color: var(--c-text);
+    font-weight: 500;
+}
+
+/* In-HUD host control cluster — robust flex container so the three
+   buttons (Exit / Back to lobby / Clear Fill) auto-space and wrap
+   gracefully no matter how their labels change. The previous absolute-
+   offset approach collided whenever a label widened (e.g. icon font
+   metrics). */
+.hud-host-cluster {
+    position: absolute;
+    top: 62px;            /* row 2 of the top HUD */
+    left: 14px;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    max-width: calc(100vw - 480px);  /* don't overrun stage-toolbar on row 2 right */
+    pointer-events: none;             /* let the canvas receive drags through gaps */
+}
+.hud-host-btn {
+    position: static;     /* override .screen-back's absolute positioning */
+    top: auto;
+    left: auto;
+    padding: 8px 18px;
+    font-size: 0.85rem;
+    flex: 0 0 auto;
+    pointer-events: auto;
+}
+/* Legacy positions kept for any code path that still applies these
+   classes elsewhere — harmless inside the cluster because .hud-host-btn
+   already resets position:static. */
+.screen-back--secondary,
+.screen-back--tertiary { /* no-op — see .hud-host-btn */ }
+
+/* ---- Connection-status indicator ----
+   Top-right pill. Three states: connecting (amber dot), open (green), closed
+   (red). Always visible so the user never has to guess whether a click was
+   silently swallowed by a missing server. */
+.conn-status {
+    position: fixed;
+    top: 14px;
+    right: 14px;
+    z-index: 999;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: var(--glass-blur);
+    font-family: var(--font-body);
+    font-size: 0.72rem;
+    letter-spacing: 0.06em;
+    color: var(--c-text-dim);
+    pointer-events: none;
+}
+.conn-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: oklch(70% 0.18 70);   /* amber */
+    box-shadow: 0 0 8px oklch(70% 0.18 70 / 0.7);
+    animation: connPulse 1.2s ease-in-out infinite;
+}
+.conn-status--open .conn-dot {
+    background: oklch(75% 0.18 150);  /* green */
+    box-shadow: 0 0 8px oklch(75% 0.18 150 / 0.7);
+    animation: none;
+}
+.conn-status--closed .conn-dot {
+    background: oklch(65% 0.22 25);   /* red */
+    box-shadow: 0 0 8px oklch(65% 0.22 25 / 0.7);
+    animation: connPulse 0.7s ease-in-out infinite;
+}
+.conn-status--open { color: var(--c-text-dim); }
+.conn-status--closed { color: var(--c-text); }
+@keyframes connPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+}
+
+/* ============================================================
+   TOP HUD — responsive shrink rules
+   Three breakpoints. Phones in portrait (~390px) only ever show
+   mode-badge + round-instruction + conn-status (the other top-area
+   elements are host-only) so we focus on shrinking those.
+   ============================================================ */
+@media (max-width: 900px) {
+    .round-instruction {
+        font-size: 0.78rem;
+        max-width: min(280px, calc(100vw - 460px));
+        padding: 6px 14px;
+    }
+    .stage-toolbar {
+        font-size: 0.7rem;
+        padding: 4px 8px;
+    }
+    .stage-toolbar-btn { padding: 5px 10px; }
+    /* Round badge becomes redundant — the round name lives in the
+       instruction pill already. Hide it to free row 1 width. */
+    .round-badge { display: none; }
+    .conn-status { font-size: 0.66rem; padding: 5px 10px; }
+}
+@media (max-width: 720px) {
+    .round-instruction {
+        font-size: 0.72rem;
+        max-width: min(220px, calc(100vw - 280px));
+    }
+    /* The mode-badge name + icon can shrink, exit button text wraps off. */
+    .mode-badge { font-size: 0.66rem; padding: 6px 12px; }
+    .screen-back { font-size: 0.74rem; padding: 6px 14px; left: 118px; }
+    .screen-back--secondary { left: 14px; top: 56px; }
+    .screen-back--tertiary  { left: 142px; top: 56px; }
+}
+@media (max-width: 560px) {
+    /* On very small screens, stack the centre instruction onto row 2 so
+       it doesn't compete with the tighter edge clusters at all. */
+    .round-instruction {
+        top: 56px;
+        left: 50%;
+        transform: translateX(-50%);
+        max-width: 86vw;
+    }
+    /* And drop the stage-toolbar to row 3 since the instruction sits
+       below row 1 now. Host-only anyway; players won't see this. */
+    .stage-toolbar { top: 100px; }
+}
+
+/* ============================================================
+   Quiet side-screen composition (host-only, dead-room-only)
+   ------------------------------------------------------------
+   The central room is the focus; the side areas were empty black
+   void. These two panels are intentionally low-contrast supporting
+   zones — like exhibit labels on either side of an installation.
+   Hidden below 1100px (where they'd start crowding the room) and
+   on any non-host tab.
+   ============================================================ */
+.hud-side {
+    position: fixed;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 260px;             /* was 200 — wider for bigger type */
+    z-index: 5;
+    pointer-events: none;
+    font-family: var(--font-body);
+    opacity: 1;               /* opacity now lives on individual cards */
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-height: calc(100vh - 120px);
+    overflow-y: auto;
+    scrollbar-width: none;     /* Firefox */
+}
+.hud-side::-webkit-scrollbar { display: none; }
+.hud-side--left {
+    left: 26px;
+    text-align: left;
+}
+.hud-side--right {
+    right: 26px;
+    text-align: right;
+}
+/* Each section is now a subtle glass card — clearer grouping than the
+   previous "floating text" approach, but still warm-brown and quiet
+   enough that it doesn't compete with the central room. */
+.hud-side-section {
+    background: oklch(15% 0.020 45 / 0.55);
+    border: 1px solid oklch(60% 0.030 50 / 0.15);
+    border-radius: 14px;
+    padding: 14px 16px;
+    backdrop-filter: blur(10px);
+    margin: 0;
+}
+.hud-side-label {
+    font-size: 0.74rem;        /* was 0.60 — ~23% larger */
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: oklch(68% 0.020 50);
+    margin: 0 0 10px;
+    font-weight: 500;
+}
+.hud-side-title {
+    font-family: var(--font-display);
+    font-size: 1.32rem;        /* was 1.05 — ~26% larger */
+    color: oklch(90% 0.025 55);
+    letter-spacing: 0.04em;
+    margin: 0 0 6px;
+    font-weight: 400;
+    line-height: 1.2;
+}
+.hud-side-text {
+    font-size: 0.92rem;        /* was 0.74 — ~24% larger */
+    line-height: 1.5;
+    color: oklch(76% 0.020 55);
+    margin: 0;
+}
+.hud-side-players {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.hud-side--left .hud-side-players { align-items: flex-start; }
+.hud-side--right .hud-side-players { align-items: flex-end; }
+.hud-side-player {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 0.98rem;        /* was 0.78 — ~26% larger */
+    color: oklch(78% 0.020 55);
+    transition: opacity 0.25s ease;
+}
+.hud-side-player.is-offline { opacity: 0.32; }
+.hud-side--right .hud-side-player { flex-direction: row-reverse; }
+.hud-side-dot {
+    width: 14px;               /* was 10 */
+    height: 14px;
+    border-radius: 50%;
+    box-shadow: 0 0 8px currentColor;
+    flex: 0 0 14px;
+}
+.hud-side-player-name { flex: 1 1 auto; }
+.hud-side-player-status {
+    font-size: 0.78rem;
+    color: oklch(64% 0.012 55);
+    font-style: italic;
+    text-transform: lowercase;
+    transition: color 0.25s ease, font-weight 0.25s ease;
+}
+.hud-side-player-status.is-quiet     { color: oklch(60% 0.012 55); }
+.hud-side-player-status.is-listening { color: oklch(78% 0.020 55); font-style: normal; }
+.hud-side-player-status.is-speaking  { color: oklch(92% 0.035 55); font-style: normal; font-weight: 500; }
+.hud-side-player-status.is-loud      { color: oklch(94% 0.06 50);  font-style: normal; font-weight: 600; }
+.hud-side-player-status.is-offline   { color: oklch(50% 0.010 55); font-style: italic; opacity: 0.6; }
+.hud-side-dot--red   { background: oklch(65% 0.22 25);  color: oklch(65% 0.22 25);  }
+.hud-side-dot--green { background: oklch(85% 0.20 155); color: oklch(85% 0.20 155); }
+.hud-side-dot--blue  { background: oklch(65% 0.18 250); color: oklch(65% 0.18 250); }
+
+/* Player identity card — bigger swatch + "YOU ARE RED" text, so a phone
+   player on a hosted laptop tab knows their role at a glance. */
+.player-identity-card {
+    padding-bottom: 18px;
+}
+.player-identity-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+.player-identity-swatch {
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    background: oklch(50% 0.05 50);
+    box-shadow: 0 0 18px currentColor, inset 0 0 0 1px oklch(100% 0 0 / 0.18);
+    color: oklch(50% 0.05 50);
+    transition: background 0.25s ease, color 0.25s ease, box-shadow 0.25s ease;
+}
+.player-identity-swatch--red {
+    background: oklch(65% 0.22 25);
+    color: oklch(65% 0.22 25);
+}
+.player-identity-swatch--green {
+    background: oklch(85% 0.20 155);
+    color: oklch(85% 0.20 155);
+}
+.player-identity-swatch--blue {
+    background: oklch(65% 0.18 250);
+    color: oklch(65% 0.18 250);
+}
+.player-identity-name {
+    font-family: var(--font-display);
+    font-size: 1.6rem;
+    letter-spacing: 0.14em;
+    color: oklch(92% 0.025 55);
+    font-weight: 400;
+}
+/* Microphone state pill colours — five live states:
+     quiet       → muted brown, italic
+     listening   → calm warm cream
+     speaking    → bright cream, medium weight
+     loud        → warmer, stronger
+     unavailable → faint red-brown (mic permission denied / suspended)
+   Updated every 90ms by the mic-meter interval — see startMicMeter. */
+#playerSideMicState.is-quiet       { color: oklch(60% 0.012 55); font-style: italic; }
+#playerSideMicState.is-listening   { color: oklch(78% 0.020 55); }
+#playerSideMicState.is-speaking    { color: oklch(92% 0.035 55); font-weight: 500; letter-spacing: 0.03em; }
+#playerSideMicState.is-loud        { color: oklch(94% 0.06 50);  font-weight: 600; letter-spacing: 0.04em; text-shadow: 0 0 8px oklch(70% 0.10 50 / 0.5); }
+#playerSideMicState.is-unavailable { color: oklch(58% 0.08 25);  font-style: italic; }
+
+/* Inline volume meter inside the player card. Same scale as the wait-
+   screen meter (raw * 600 -> %). Transitions in width so single-sample
+   spikes don't look glitchy. */
+.player-mic-meter-track {
+    margin-top: 10px;
+    height: 6px;
+    border-radius: 999px;
+    background: oklch(100% 0 0 / 0.06);
+    overflow: hidden;
+}
+.player-mic-meter-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg,
+        oklch(65% 0.18 250),
+        oklch(85% 0.20 155),
+        oklch(65% 0.22 25));
+    transition: width 80ms linear;
+}
+
+/* Hide on narrow viewports — the room itself takes priority. */
+@media (max-width: 1100px) {
+    .hud-side { display: none !important; }
+}
+
+/* ---- Live microphone meter (player wait screen) ----
+   Runs as soon as initAudio() succeeds so the visitor can verify their mic
+   is being heard *before* the host starts the round. The thin track + a
+   filling bar + a status word ("silent" / "listening…" / "good signal" /
+   "loud") is enough signal to make a working/non-working mic obvious. */
+.mic-meter {
+    margin: 2em auto 0;
+    max-width: 320px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: 999px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: var(--glass-blur);
+    font-size: 0.78rem;
+    color: var(--c-text-dim);
+}
+.mic-meter-label {
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    font-size: 0.65rem;
+    color: var(--c-text-dim);
+    white-space: nowrap;
+}
+.mic-meter-track {
+    flex: 1;
+    height: 6px;
+    border-radius: 999px;
+    background: oklch(100% 0 0 / 0.05);
+    overflow: hidden;
+}
+.mic-meter-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg,
+        var(--c-blue),
+        var(--c-green),
+        var(--c-red));
+    transition: width 80ms linear;
+}
+.mic-meter-status {
+    min-width: 70px;
+    text-align: right;
+    color: var(--c-text);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Generic visibility helper (the existing one is scoped to .game-hud). */
+.hidden { display: none !important; }
+
+.stage-tag {
+    display: inline-block;
+    font-size: 0.72rem;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--color-text-dim);
+    padding: 4px 12px;
+    border: 1px solid var(--glass-border);
+    border-radius: 999px;
+    margin-bottom: 1.2em;
+    background: var(--glass-bg);
+}
+
+.walkthrough-body {
+    text-align: left;
+    max-width: 540px;
+    margin: 0 auto 1.8em;
+    color: var(--color-text);
+    line-height: 1.6;
+    font-weight: 300;
+}
+
+.walkthrough-body p {
+    margin-bottom: 1em;
+    font-size: 1rem;
+}
+
+.walkthrough-body strong {
+    color: var(--color-text);
+    font-weight: 500;
+}
+
+.walkthrough-body em {
+    font-style: italic;
+    color: var(--c-text);
+    font-family: var(--font-italic);
+    font-weight: 400;
+}
+
+.host-controls {
+    display: flex;
+    gap: 12px;
+    justify-content: center;
+    flex-wrap: wrap;
+    margin: 1em 0 0.5em;
+}
+
+.reflection {
+    text-align: center;
+    color: var(--c-text-dim);
+    font-size: 0.95rem;
+    line-height: 1.6;
+    margin-top: 1.4em;
+}
+.reflection em {
+    font-family: var(--font-italic);
+    font-style: italic;
+    font-size: 1.1rem;
+    color: var(--c-text);
+}
+
+/* Back-to-start button — anchored top-left of any screen that opts in. */
+/* Primary screen-back ("← Exit to start"). Used on standalone screens
+   (Waiting Room, Player Wait, Roles) — there it's a single back button
+   anchored top-left. Inside #gameHud the same class appears with
+   .hud-host-btn which OVERRIDES the absolute positioning so the
+   buttons can sit inside the flex .hud-host-cluster instead. */
+.screen-back {
+    position: absolute;
+    top: 14px;
+    left: 14px;
+    z-index: 10;
+    padding: 8px 18px;
+    font-size: 0.85rem;
+}
+
+/* ---- Echo Archive (Stage 4) — refinement pass ----
+   The archive presents the room's "memory" of the session:
+     1. Echo Memory Map — placeholder SVG of three movement paths,
+        with particle clusters along them (micro-sounds the path
+        passed through) and overlap glows (moments of shared
+        listening). When real session data is wired in, replace the
+        inline SVG paths + circles + overlap circles with computed
+        per-session values; the visual language stays the same.
+     2. Three interpretation chips — name what the map shows so
+        visitors don't have to guess.
+     3. Caption — explains the map IS a memory of what sound made
+        noticeable, NOT a recording of sound itself.
+     4. Reflection — quiet italic prompt to take with them.
+   Style: museum-quiet, dark warm, glass-card, no dashboard clutter. */
+
+.screen-content--archive {
+    max-width: 720px;        /* slightly wider than default so the map breathes */
+}
+
+.echo-memory-map {
+    margin: 1.4em 0 0.8em 0;
+    padding: 14px;
+    border-radius: var(--radius);
+    background:
+        radial-gradient(ellipse at center,
+            rgba(28, 16, 11, 0.55) 0%,
+            rgba(14,  7,  5, 0.85) 90%);
+    border: 1px solid var(--glass-border);
+    box-shadow:
+        inset 0 0 60px rgba(0, 0, 0, 0.35),
+        0 8px 30px rgba(0, 0, 0, 0.40);
+}
+
+.echo-memory-map svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    /* isolate so the screen blend on overlap circles only mixes with
+       the map's own contents, not anything behind the screen. */
+    isolation: isolate;
+}
+
+/* Movement paths — slight glow via drop-shadow filter so the lines
+   read as faint light traces, not flat strokes. */
+.echo-path {
+    filter: drop-shadow(0 0 4px currentColor);
+    opacity: 0.85;
+}
+.echo-path--red   { color: rgba(230,  80,  80, 0.55); }
+.echo-path--green { color: rgba(120, 210, 140, 0.55); }
+.echo-path--blue  { color: rgba(110, 160, 235, 0.55); }
+
+/* Particle clusters — small dots representing micro-sounds the path
+   passed through. Subtle glow makes them read as "audible moments". */
+.echo-cluster circle {
+    filter: drop-shadow(0 0 2px currentColor);
+}
+.echo-cluster--red   circle { color: rgba(230,  80,  80, 0.7); }
+.echo-cluster--green circle { color: rgba(120, 210, 140, 0.7); }
+.echo-cluster--blue  circle { color: rgba(110, 160, 235, 0.7); }
+
+/* Overlap glows — soft warm circles where two paths cross. Screen
+   blend lifts overlapping pixels toward brightness, suggesting
+   shared listening moments. */
+.echo-overlap circle {
+    mix-blend-mode: screen;
+    filter: blur(6px);
+}
+
+.archive-trace-hint--placeholder {
+    color: var(--color-text-dim);
+    font-size: 0.78rem;
+    text-align: center;
+    margin: 10px 0 0 0;
+    font-style: italic;
+    opacity: 0.55;
+    letter-spacing: 0.02em;
+}
+
+/* ---- Interpretation chips ----
+   Grid auto-fits 1 / 2 / 3 wide depending on screen width.
+   Each chip is a small glass card with a coloured dot + label +
+   description. */
+.archive-chips {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 10px;
+    margin: 1.2em 0 0.8em 0;
+}
+
+.archive-chip {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    text-align: left;
+}
+
+.archive-chip-dot {
+    flex: 0 0 8px;
+    width: 8px;
+    height: 8px;
+    margin-top: 6px;
+    border-radius: 50%;
+    box-shadow: 0 0 8px currentColor;
+}
+
+/* Dot colours — each one hints at what its chip's concept refers to.
+   Micro = warm sand (the cluster particles), Motion = soft red-orange
+   (the brightest movement line), Shared = pale cream (the overlap
+   glow's hue). */
+.archive-chip-dot--micro  { background: rgba(220, 185, 155, 0.85); color: rgba(220, 185, 155, 0.85); }
+.archive-chip-dot--motion { background: rgba(230,  90,  85, 0.85); color: rgba(230,  90,  85, 0.85); }
+.archive-chip-dot--shared { background: rgba(240, 215, 180, 0.85); color: rgba(240, 215, 180, 0.85); }
+
+.archive-chip-label {
+    font-family: var(--font-display);
+    font-size: 0.88rem;
+    letter-spacing: 0.04em;
+    color: var(--color-text);
+    margin-bottom: 2px;
+}
+.archive-chip-desc {
+    font-size: 0.78rem;
+    line-height: 1.35;
+    color: var(--color-text-dim);
+}
+
+/* Caption — explains the map's nature. Sits between chips and
+   reflection. Italic Newsreader is the project's "quote" voice. */
+.archive-caption {
+    font-family: var(--font-italic);
+    font-style: italic;
+    font-size: 0.92rem;
+    line-height: 1.55;
+    color: var(--color-text-dim);
+    text-align: center;
+    max-width: 56ch;
+    margin: 1.0em auto 0.6em auto;
+    opacity: 0.78;
+}
+
+/* Floating host-only stage toolbar (visible inside the dead-room stage).
+   Sits on row 2 of the HUD, anchored to the right edge — leaves row 1 for
+   the round-badge + conn-status indicator pair. */
+.stage-toolbar {
+    position: fixed;
+    top: 62px;
+    right: 14px;
+    z-index: 200;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 999px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: var(--glass-blur);
+    font-size: 0.8rem;
+}
+
+.stage-toolbar-label {
+    color: var(--color-text-dim);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    font-size: 0.7rem;
+    padding: 0 6px;
+}
+
+.stage-toolbar-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--color-text-dim);
+    padding: 6px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    font-family: var(--font-main);
+    font-size: 0.8rem;
+    transition: all 0.2s ease;
+}
+
+.stage-toolbar-btn:hover {
+    color: var(--color-text);
+    border-color: rgba(255, 255, 255, 0.12);
+}
+
+.stage-toolbar-btn.active {
+    color: var(--color-text);
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.18);
+}
+
+/* ============================================
+   Round Library (Step 2)
+   ============================================ */
+
+/* ---- Main Goal Card (cooperative listening target) ----
+   Sits at the top centre of the playground HUD, above the per-round
+   instruction strip. Museum-quiet: glass background, soft border,
+   minimal type. NO win/lose language, NO arcade flash. The card
+   contains:
+     • eyebrow "Main goal" + goal name
+     • short tagline ("Tune the room toward an even mix")
+     • two rows of R/G/B percentage chips: target / now
+     • a thin hold-progress bar + status text
+   When the goal is achieved, .main-goal-card.achieved class adds a
+   subtle warm border + softens the bar — never a flash. */
+/* Compact horizontal bar (v3): row layout with three columns. ~64px
+   tall instead of the previous ~200px column layout. Frees the
+   playground vertically. */
+.main-goal-card {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 24px;
+    padding: 8px 20px;
+    min-width: 720px;
+    max-width: min(960px, 96vw);
+    border-radius: var(--radius);
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: var(--glass-blur);
+    transition: border-color 0.6s ease, box-shadow 0.6s ease;
+}
+
+.main-goal-card.hidden {
+    display: none;
+}
+
+.main-goal-col {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+}
+
+.main-goal-col--left {
+    align-items: flex-start;
+    min-width: 180px;
+}
+
+.main-goal-col--middle {
+    flex: 1;
+    align-items: center;
+    gap: 3px;
+}
+
+.main-goal-col--right {
+    align-items: stretch;
+    min-width: 220px;
+    gap: 4px;
+}
+
+.main-goal-eyebrow {
+    font-family: var(--font-main);
+    font-size: 0.62rem;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--color-text-dim);
+    opacity: 0.7;
+}
+
+.main-goal-name {
+    font-family: var(--font-display);
+    font-size: 0.92rem;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--color-text);
+    line-height: 1.1;
+    margin-top: 1px;
+}
+
+/* Tagline hidden in the compact layout — element preserved in the
+   DOM in case future copy needs a re-introduction. */
+.main-goal-tagline { display: none; }
+
+/* Inline round-instruction chip — overrides the absolute-positioned
+   version. Used when #roundInstruction lives inside #mainGoalCard. */
+.main-goal-card .round-instruction.round-instruction--inline {
+    position: static;
+    top: auto;
+    left: auto;
+    transform: none;
+    margin-top: 3px;
+    padding: 0;
+    background: none;
+    border: 0;
+    backdrop-filter: none;
+    gap: 6px;
+}
+.main-goal-card .round-instruction--inline .round-kind-tag {
+    font-size: 0.6rem;
+    padding: 1px 7px;
+}
+.main-goal-card .round-instruction--inline .round-instruction-text {
+    font-size: 0.7rem;
+    opacity: 0.78;
+}
+
+.main-goal-ratio {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.main-goal-ratio-label {
+    font-family: var(--font-main);
+    font-size: 0.6rem;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--color-text-dim);
+    width: 36px;
+    text-align: right;
+    opacity: 0.7;
+}
+
+.main-goal-ratio-chip {
+    font-family: var(--font-main);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.72rem;
+    letter-spacing: 0.02em;
+    padding: 1px 8px;
+    min-width: 56px;       /* fits "25–42%" range string */
+    text-align: center;
+    border-radius: 999px;
+    background: oklch(8% 0.005 60 / 0.5);
+    border: 1px solid var(--glass-border);
+}
+
+.main-goal-ratio-chip--r { color: var(--color-red);   border-color: var(--color-red-dim); }
+.main-goal-ratio-chip--g { color: var(--color-green); border-color: var(--color-green-dim); }
+.main-goal-ratio-chip--b { color: var(--color-blue);  border-color: var(--color-blue-dim); }
+
+/* Target row chips are slightly more saturated to read as the "north
+   star" the player is aiming for; current row chips are calmer. */
+.main-goal-ratio--target .main-goal-ratio-chip {
+    background: oklch(8% 0.010 60 / 0.7);
+}
+
+/* Hold bar — thin progress track. When matched, fills warmly. */
+.main-goal-hold {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    margin-top: 2px;
+}
+
+.main-goal-hold-track {
+    width: 100%;
+    height: 3px;
+    border-radius: 999px;
+    background: oklch(15% 0.010 60 / 0.6);
+    overflow: hidden;
+}
+
+.main-goal-hold-bar {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg,
+        oklch(70% 0.10 60) 0%,
+        oklch(82% 0.14 80) 100%);
+    box-shadow: 0 0 8px oklch(70% 0.12 65 / 0.55);
+    transition: width 0.18s ease;
+}
+
+.main-goal-status {
+    font-family: var(--font-main);
+    font-size: 0.74rem;
+    letter-spacing: 0.06em;
+    color: var(--color-text-dim);
+    opacity: 0.85;
+}
+
+/* Achieved state — subtle warm border + glow. NEVER a flash. */
+.main-goal-card.achieved {
+    border-color: oklch(75% 0.14 70 / 0.55);
+    box-shadow: 0 0 30px oklch(72% 0.12 65 / 0.20);
+}
+
+.main-goal-card.achieved .main-goal-status {
+    color: oklch(85% 0.10 75);
+    opacity: 1;
+}
+
+/* Per-round instruction strip (sits inside #gameHud near the top centre).
+   Pushed further down now that #hudMixBar lives INSIDE #mainGoalCard —
+   the card is taller (~200px) than the previous version (~140px). */
+.round-instruction {
+    position: absolute;
+    top: 218px;             /* below the unified main-goal card (sits at top:14, ~200px tall) */
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 18px;
+    border-radius: 999px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: var(--glass-blur);
+    font-size: 0.9rem;
+    color: var(--color-text);
+    /* Reserve ~300px on each side for the left/right HUD lanes so the
+       instruction never overruns the mode-badge/Exit or the round-badge/
+       conn-status clusters. Falls back to 90vw on very narrow screens
+       where the lanes themselves shrink (see media queries below). */
+    max-width: min(420px, calc(100vw - 600px));
+    pointer-events: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.round-instruction .round-instruction-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.round-kind-tag {
+    font-size: 0.7rem;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    color: var(--color-text);
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid var(--glass-border);
+    white-space: nowrap;
+}
+
+.round-instruction-text {
+    color: var(--color-text-dim);
+    font-weight: 300;
+    line-height: 1.4;
+}
+
+/* Host-only "End round" button, lives in the HUD next to the round badge. */
+.btn-end-round {
+    position: absolute;
+    bottom: 18px;
+    right: 18px;
+    padding: 8px 18px;
+    font-size: 0.85rem;
+    z-index: 2;
+}
+
+/* Per-kind HUD visibility. Mix is the unchanged default; the others hide the
+   target / mixing-box and lighten the player bars. */
+#gameHud[data-kind="solo"]   .target-display,
+#gameHud[data-kind="move"]   .target-display,
+#gameHud[data-kind="silent"] .target-display { display: none; }
+
+#gameHud[data-kind="solo"]   .mixing-box,
+#gameHud[data-kind="silent"] .mixing-box { display: none; }
+
+#gameHud[data-kind="silent"] .player-bars { opacity: 0.35; }
+
+/* During Silent Echo, soften the whole HUD so attention goes outward. */
+#gameHud[data-kind="silent"]::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,0) 30%, rgba(0,0,0,0.35) 100%);
+    pointer-events: none;
+    z-index: 0;
+}
+
+/* ============================================
+   MVP Phase 2 — Visitor: Setup, Zone Picker
+   ============================================ */
+
+/* ---- Roles screen intro paragraph (museum-flow simplification) ----
+   The previous Player Setup screen was removed (no name / sound-role
+   questions). The visitor now reads a short instruction directly on the
+   colour-picker screen, then taps a colour. Three taps from Landing to
+   playing: Join Game → Colour → Allow mic. */
+.roles-intro {
+    font-family: var(--font-body);
+    font-size: 1rem;
+    font-weight: 300;
+    line-height: 1.6;
+    color: var(--c-text);
+    max-width: 480px;
+    margin: 0.4em auto 1.6em;
+    letter-spacing: 0.01em;
+}
+
+/* ---- Zone picker (manual room-position selector) ----
+   Four buttons in a 3-column compact grid that visually approximates the
+   room layout: A and B in the top row, C beneath, Center spanning the
+   middle row. Active state is a filled pill in the player's identity
+   colour when assigned. */
+.zone-picker {
+    margin: 2em auto 0;
+    max-width: 360px;
+    text-align: center;
+}
+.zone-picker-label {
+    display: block;
+    font-family: var(--font-body);
+    font-size: 0.72rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--c-text-dim);
+    margin-bottom: 0.9em;
+}
+.zone-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto auto auto;
+    gap: 8px;
+    align-items: stretch;
+}
+.zone-btn {
+    padding: 14px 0;
+    border-radius: 14px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    color: var(--c-text);
+    font-family: var(--font-body);
+    font-size: 0.95rem;
+    letter-spacing: 0.08em;
+    cursor: pointer;
+    transition: all 0.18s ease;
+}
+.zone-btn:hover {
+    border-color: oklch(100% 0 0 / 0.2);
+}
+.zone-btn.active {
+    background: oklch(100% 0 0 / 0.1);
+    border-color: oklch(100% 0 0 / 0.32);
+    color: var(--c-text);
+    font-weight: 500;
+}
+.zone-btn--center {
+    grid-column: span 2;       /* full-width middle row */
+}
+
+/* ---- Hide the legacy central mixing box ----
+   The DOM stays as the off-screen state buffer (#mixR/G/B, match progress
+   bar) read by updateFrame, but the visual container is suppressed so
+   there's no "hard centre target" on the projection. Live Mix is now
+   centre-blank; Fill Mode paints a soft canvas accumulation field. */
+.mixing-box--hidden {
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* ---- HUD mix bar (replaces the central mixing readout) ----
+   Slim, top-centre, always visible during play. Three coloured segments
+   that scale with each role's share of the live mix. Slim green match
+   progress bar underneath fills during Mix Echo. */
+/* Lives INSIDE #mainGoalCard now (moved from a floating top-centre
+   glass panel). All glass-card styling was stripped — the parent
+   .main-goal-card already provides the surface. Only the inline
+   layout (label + track + match-progress) stays. */
+.hud-mix-bar {
+    width: 100%;
+    margin-top: 4px;
+    padding: 0;
+    background: none;
+    border: 0;
+    backdrop-filter: none;
+    pointer-events: none;
+    text-align: center;
+}
+.hud-mix-bar-label {
+    display: block;
+    font-family: var(--font-body);
+    font-size: 0.62rem;
+    letter-spacing: 0.20em;
+    text-transform: uppercase;
+    color: var(--c-text-dim);
+    margin-bottom: 6px;
+}
+.hud-mix-bar-track {
+    display: flex;
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: oklch(100% 0 0 / 0.04);
+}
+.hud-mix-seg {
+    height: 100%;
+    transition: width 120ms linear;
+}
+.hud-mix-seg-r { background: var(--c-red);   }
+.hud-mix-seg-g { background: var(--c-green); }
+.hud-mix-seg-b { background: var(--c-blue);  }
+.hud-match-progress {
+    margin-top: 5px;
+    width: 100%;
+    height: 2px;
+    border-radius: 999px;
+    background: oklch(100% 0 0 / 0.05);
+    overflow: hidden;
+}
+.hud-match-progress-bar {
+    height: 100%;
+    width: 0%;
+    background: oklch(85% 0.20 155);   /* green */
+    transition: width 80ms linear;
+}
+
+/* ---- Phone touchpad (manual tracking prototype) ----
+   Bottom-centre of the player tab's HUD. Mini top-down room rectangle
+   with a draggable coloured dot inside. Hidden on host tabs. */
+.phone-touchpad {
+    /* On wide screens the touchpad sits as a vertical side panel anchored
+       to the right edge, leaving the centre of the projection clear so
+       the room playground is visually unobstructed. On narrow screens
+       (phones in portrait) we fall back to the original bottom-centre
+       placement — see the media query below. */
+    position: absolute;
+    right: 18px;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 6;
+    text-align: center;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+}
+.touchpad-label {
+    display: block;
+    font-family: var(--font-body);
+    font-size: 0.58rem;            /* smaller — feels like a side-panel label */
+    letter-spacing: 0.20em;
+    text-transform: uppercase;
+    color: var(--c-text-dim);
+    margin-bottom: 0.55em;
+    opacity: 0.7;                   /* a touch quieter so the panel reads as a control, not a label-first UI */
+}
+.touchpad-area {
+    position: relative;
+    width: min(28vw, 240px);
+    height: min(35vw, 200px);       /* slightly taller than wide — fits side panel */
+    border-radius: 18px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: var(--glass-blur);
+    overflow: hidden;
+    cursor: grab;
+}
+/* Narrow-screen fallback — phones in portrait don't have horizontal room
+   for a 240px side panel, so revert to the previous bottom-centre layout. */
+@media (max-width: 720px) {
+    .phone-touchpad {
+        right: auto;
+        top: auto;
+        bottom: 90px;
+        left: 50%;
+        transform: translateX(-50%);
+    }
+    .touchpad-area {
+        width: min(72vw, 280px);
+        height: min(45vw, 175px);
+    }
+}
+.touchpad-area:active { cursor: grabbing; }
+.touchpad-frame {
+    position: absolute;
+    inset: 8px;
+    border-radius: 12px;
+    border: 1px dashed oklch(100% 0 0 / 0.10);
+    pointer-events: none;
+}
+.touchpad-dot {
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--c-text);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    box-shadow: 0 0 14px currentColor;
+    transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+
+/* ---- HUD zone picker (Move Echo only) ----
+   Compact pill anchored bottom-centre of the projection HUD. Shown only
+   when the round kind is 'move' AND this tab is a player (handled in
+   updateFromState). Above the player-bars row so it doesn't collide. */
+.hud-zone-picker {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 90px;
+    z-index: 5;
+    padding: 10px 16px;
+    border-radius: 18px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: var(--glass-blur);
+    max-width: min(360px, 86vw);
+    width: 320px;
+    text-align: center;
+}
+.hud-zone-picker .zone-picker-label {
+    margin-bottom: 0.6em;
+}
+.hud-zone-picker .zone-btn {
+    padding: 10px 0;       /* slightly tighter than the wait-screen version */
+    font-size: 0.88rem;
+}
+
+/* ============================================
+   MVP Phase 3 — Projection: Dead Room map + contribution panel
+   ============================================ */
+
+/* Faint quadrant map behind the canvas. Sits as a layer of #gameHud, BUT
+   below the canvas trail so it doesn't compete for attention. The grid is
+   four cells arranged: A | B  /  Center (full-width)  /  C (full-width).
+   Mirrors the room layout the visitor sees on their phone's zone picker. */
+/* DOM dead-room-map is now hidden — the canvas draws the room boundary
+   directly so it can match the JS getMapBounds() exactly. The CSS-based
+   grid would only desync with the canvas after the new square-ish bounds.
+   Keeping the markup in place harmlessly in case future versions want it. */
+.dead-room-map {
+    display: none;
+}
+.dead-room-map--legacy {
+    /* Restorable: add `dead-room-map--legacy` to #deadRoomMap to bring the
+       old CSS overlay back for visual A/B comparison. */
+    display: flex;
+    position: absolute;
+    inset: 6vh 6vw;
+    z-index: 0;
+    pointer-events: none;
+    flex-direction: column;
+}
+.drm-grid {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0;
+    border: 1px dashed oklch(100% 0 0 / 0.07);
+    border-radius: 20px;
+    position: relative;
+}
+.drm-cell {
+    position: relative;
+    border-right: 1px dashed oklch(100% 0 0 / 0.07);
+    border-bottom: 1px dashed oklch(100% 0 0 / 0.07);
+}
+.drm-cell:last-child { border-right: none; }
+.drm-zone-a { border-bottom-left-radius: 0; }
+.drm-zone-b { border-right: none; }
+.drm-zone-c {
+    grid-column: span 2;
+    border-bottom: none;
+    border-top: 1px dashed oklch(100% 0 0 / 0.07);
+    min-height: 28%;
+}
+.drm-zone-label {
+    position: absolute;
+    top: 12px;
+    left: 14px;
+    font-family: var(--font-display);
+    font-size: 0.7rem;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: oklch(100% 0 0 / 0.22);   /* very quiet — should not distract */
+}
+.drm-center {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 16vmin;
+    height: 16vmin;
+    max-width: 160px;
+    max-height: 160px;
+    border-radius: 50%;
+    border: 1px dashed oklch(100% 0 0 / 0.06);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.drm-center .drm-zone-label {
+    position: static;
+}
+
+/* ---- Debug panel (D key toggles on host/projection) ----
+   Monospace, top-right, terminal-style. Pure diagnostic — not part of
+   the museum aesthetic. Visible only when manually toggled. */
+.debug-panel {
+    position: fixed;
+    top: 60px;
+    right: 14px;
+    z-index: 9999;
+    min-width: 280px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: oklch(8% 0.005 60 / 0.92);
+    border: 1px solid oklch(100% 0 0 / 0.12);
+    backdrop-filter: var(--glass-blur);
+    color: oklch(95% 0.01 60);
+    font-family: ui-monospace, 'SF Mono', 'Menlo', 'Consolas', monospace;
+    font-size: 0.74rem;
+    line-height: 1.4;
+    pointer-events: none;
+}
+.dbg-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 2px 0;
+}
+.dbg-k {
+    color: oklch(72% 0.01 60 / 0.8);
+    letter-spacing: 0.04em;
+}
+.dbg-v {
+    color: oklch(95% 0.01 60);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+.dbg-vol .dbg-v {
+    letter-spacing: 0.02em;
+}
+.dbg-hint {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px dashed oklch(100% 0 0 / 0.08);
+    color: oklch(72% 0.01 60 / 0.6);
+    font-size: 0.68rem;
+    justify-content: center;
+}
+
+/* ---- In-HUD "transmitting" pill (player-only) ----
+   Mirrors the wait-screen mic-meter into the playing screen so a player
+   can see their mic is reaching the server even while the wait screen is
+   hidden. Sits bottom-left so it doesn't compete with the centre HUD. */
+.hud-transmit {
+    position: absolute;
+    bottom: 18px;
+    left: 18px;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: var(--glass-blur);
+    font-family: var(--font-body);
+    font-size: 0.72rem;
+    color: var(--c-text-dim);
+    pointer-events: none;
+}
+.hud-transmit-label {
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    font-size: 0.65rem;
+}
+.hud-transmit-track {
+    width: 90px;
+    height: 5px;
+    border-radius: 999px;
+    background: oklch(100% 0 0 / 0.06);
+    overflow: hidden;
+}
+.hud-transmit-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--c-blue), var(--c-green), var(--c-red));
+    transition: width 80ms linear;
+}
+.hud-transmit-stat {
+    min-width: 96px;
+    text-align: right;
+    color: var(--c-text);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---- Per-player share readout next to each volume bar ---- */
+.pbar-share {
+    font-family: var(--font-body);
+    font-size: 0.68rem;
+    color: var(--c-text-dim);
+    letter-spacing: 0.05em;
+    min-width: 72px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
